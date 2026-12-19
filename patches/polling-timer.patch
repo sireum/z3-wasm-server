@@ -1,0 +1,58 @@
+diff --git a/src/util/rlimit.cpp b/src/util/rlimit.cpp
+index ce676c5..66e4664 100644
+--- a/src/util/rlimit.cpp
++++ b/src/util/rlimit.cpp
+@@ -80,13 +80,19 @@ void reslimit::push_child(reslimit* r) {
+     lock_guard lock(*g_rlimit_mux);
+     r->m_limit = std::min(r->m_limit, m_limit - std::min(m_limit, m_count));
+     r->m_count = 0;
+-    m_children.push_back(r);    
++    m_children.push_back(r);
++#ifdef POLLING_TIMER
++    r->m_parent = this;
++#endif
+ }
+ 
+ void reslimit::pop_child() {
+     lock_guard lock(*g_rlimit_mux);
+     m_count += m_children.back()->m_count;
+     m_children.back()->m_count = 0;
++#ifdef POLLING_TIMER
++    m_children.back()->m_parent = nullptr;
++#endif
+     m_children.pop_back();    
+ }
+ 
+@@ -96,6 +102,9 @@ void reslimit::pop_child(reslimit* r) {
+         if (m_children[i] == r) {
+             m_count += r->m_count;
+             r->m_count = 0;
++#ifdef POLLING_TIMER
++            r->m_parent = nullptr;
++#endif
+             m_children.erase(m_children.begin() + i);
+             return;
+         }
+diff --git a/src/util/rlimit.h b/src/util/rlimit.h
+index b457fe5..f3f3030 100644
+--- a/src/util/rlimit.h
++++ b/src/util/rlimit.h
+@@ -37,6 +37,7 @@ class reslimit {
+     timer                 m_timer;
+     unsigned              m_timeout_ms = 0;
+     unsigned              m_num_timers = 0;
++    reslimit*             m_parent = nullptr;
+ #endif
+     svector<uint64_t>     m_limits;
+     ptr_vector<reslimit>  m_children;
+@@ -46,7 +47,9 @@ class reslimit {
+     friend class scoped_suspend_rlimit;
+ 
+ #ifdef POLLING_TIMER
+-    bool is_timeout() { return m_timer.ms_timeout(m_timeout_ms) && (inc_cancel(m_num_timers), pop_timeout(), true); }  
++    // Nobody else polls the limits of the parent while a child works.
++    bool is_timeout() { return (m_parent && m_parent->is_timeout()) || is_own_timeout(); }
++    bool is_own_timeout() { return m_timer.ms_timeout(m_timeout_ms) && (inc_cancel(m_num_timers), pop_timeout(), true); }  
+     void inc_cancel(unsigned k);
+ #else
+     inline bool is_timeout() { return false; }

@@ -1,0 +1,78 @@
+name: Build
+
+on:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read versions
+        run: cat versions.env >> "$GITHUB_ENV"
+
+      - name: Install Emscripten SDK
+        uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021 # v14
+        with:
+          version: ${{ env.EMSDK_V }}
+
+      - name: Install Binaryen
+        run: |
+          curl -fLO "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_V}/binaryen-${BINARYEN_V}-x86_64-linux.tar.gz"
+          tar xzf "binaryen-${BINARYEN_V}-x86_64-linux.tar.gz"
+          sudo cp "binaryen-${BINARYEN_V}"/bin/* /usr/local/bin/
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Install wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
+        with:
+          version: ${{ env.WASMTIME_V }}
+
+      # Older versions do not read exnref exceptions.
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_V }}
+
+      - name: Test in V8
+        run: node test_server.mjs z3_server.wasm
+
+      - name: Test in wasmtime
+        run: node test_server.mjs z3_server.wasm --wasmtime
+
+      - name: Upload WASM
+        if: github.ref == 'refs/heads/master'
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
+        with:
+          repo_name: sireum/rolling
+          repo_token: ${{ secrets.RELEASE_TOKEN }}
+          file: z3_server.wasm
+          asset_name: z3-server-${{ env.Z3_V }}-exnref.wasm
+          tag: z3
+          overwrite: true
+
+      - name: Upload Z3 License
+        if: github.ref == 'refs/heads/master'
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
+        with:
+          repo_name: sireum/rolling
+          repo_token: ${{ secrets.RELEASE_TOKEN }}
+          file: z3/LICENSE.txt
+          asset_name: z3-server-${{ env.Z3_V }}-license.txt
+          tag: z3
+          overwrite: true
+
+      - name: Upload Wrapper License
+        if: github.ref == 'refs/heads/master'
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
+        with:
+          repo_name: sireum/rolling
+          repo_token: ${{ secrets.RELEASE_TOKEN }}
+          file: license.txt
+          asset_name: z3-wasm-server-license.txt
+          tag: z3
+          overwrite: true
