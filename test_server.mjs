@@ -153,6 +153,17 @@ for (const [suite, queries] of Object.entries(suites)) {
   }
   console.log(`  ${suite}: ${Math.round(performance.now() - start)} ms`);
 }
+if (isZ3) {
+  // Z3 sets shorter limits while it works, which must not replace the one of the query.
+  const limit = 4000;
+  const product = "(declare-const a Int) (declare-const b Int) (assert (> a 1)) (assert (> b 1)) (assert (= (* a b) (* 1000003 999983))) (check-sat)";
+  const start = performance.now();
+  const { answers, problem } = answersOf([["", `timeout=${limit}`, product]]);
+  const spent = Math.round(performance.now() - start);
+  const isRight = !problem && answers[0]?.trim() === "unknown" && spent >= limit;
+  if (!isRight) failures++;
+  console.log(`  ${isRight ? "PASS" : "FAIL"}  options: a time limit is not cut short${isRight ? "" : `  ${answers[0]} after ${spent} ms ${problem}`}`);
+}
 if (!inWasmtime) {
   const after = (times) => runInV8(Buffer.concat([...Array(times)].flatMap(() => failing.flatMap(([, options, query]) => [sized(options), sized(query)])).concat(sized(""))));
   const [few, many] = [after(50), after(500)];

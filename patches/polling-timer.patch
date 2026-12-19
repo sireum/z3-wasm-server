@@ -1,8 +1,27 @@
 diff --git a/src/util/rlimit.cpp b/src/util/rlimit.cpp
-index ce676c5..66e4664 100644
+index ce676c5..91c41fa 100644
 --- a/src/util/rlimit.cpp
 +++ b/src/util/rlimit.cpp
-@@ -80,13 +80,19 @@ void reslimit::push_child(reslimit* r) {
+@@ -19,6 +19,9 @@ Revision History:
+ #include "util/rlimit.h"
+ #include "util/common_msgs.h"
+ #include "util/mutex.h"
++#ifdef POLLING_TIMER
++#include <chrono>
++#endif
+ 
+ 
+ static DECLARE_MUTEX(g_rlimit_mux);
+@@ -68,7 +71,7 @@ void reslimit::pop() {
+ }
+ 
+ char const* reslimit::get_cancel_msg() const {
+-    if (m_cancel > 0) {
++    if (m_cancel > 0 || is_timeout()) {
+         return Z3_CANCELED_MSG;
+     }
+     else {
+@@ -80,13 +83,19 @@ void reslimit::push_child(reslimit* r) {
      lock_guard lock(*g_rlimit_mux);
      r->m_limit = std::min(r->m_limit, m_limit - std::min(m_limit, m_count));
      r->m_count = 0;
@@ -23,7 +42,7 @@ index ce676c5..66e4664 100644
      m_children.pop_back();    
  }
  
-@@ -96,6 +102,9 @@ void reslimit::pop_child(reslimit* r) {
+@@ -96,6 +105,9 @@ void reslimit::pop_child(reslimit* r) {
          if (m_children[i] == r) {
              m_count += r->m_count;
              r->m_count = 0;
@@ -33,26 +52,107 @@ index ce676c5..66e4664 100644
              m_children.erase(m_children.begin() + i);
              return;
          }
+@@ -135,33 +147,25 @@ void reslimit::set_cancel(unsigned f) {
+ 
+ 
+ #ifdef POLLING_TIMER
+-void reslimit::push_timeout(unsigned ms) {
+-    m_num_timers++;
+-    if (m_cancel > 0) {
+-        ++m_cancel;
+-        return;
+-    }
+-    if (m_timeout_ms != 0) {
+-        double ms_taken = 1000 * m_timer.get_seconds();
+-        if (ms_taken > m_timeout_ms)
+-            return;
+-        if (m_timeout_ms - ms_taken < ms)
+-            return;
+-    }
+-    m_timer = timer();
+-    m_timeout_ms = ms;
++static uint64_t current_ms() {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+ }
+ 
+-void reslimit::inc_cancel(unsigned k) {
+-    lock_guard lock(*g_rlimit_mux);
+-    set_cancel(m_cancel + k);        
++// Reading the clock can cost more than the work between two polls.
++uint64_t reslimit::polled_ms() {
++    static uint64_t now = 0;
++    static unsigned polls = 0;
++    if (polls++ % 16 == 0)
++        now = current_ms();
++    return now;
++}
++
++void reslimit::set_timeout(unsigned ms) {
++    m_deadlines.push_back(current_ms() + ms);
+ }
+ 
+ void reslimit::auto_cancel() {
+-    --m_num_timers;
+-    if (m_num_timers == 0)
+-        pop_timeout();
+-    dec_cancel();
++    m_deadlines.pop_back();
+ }
+ 
+ #else
 diff --git a/src/util/rlimit.h b/src/util/rlimit.h
-index b457fe5..f3f3030 100644
+index b457fe5..31b1b9c 100644
 --- a/src/util/rlimit.h
 +++ b/src/util/rlimit.h
-@@ -37,6 +37,7 @@ class reslimit {
-     timer                 m_timer;
-     unsigned              m_timeout_ms = 0;
-     unsigned              m_num_timers = 0;
+@@ -34,9 +34,9 @@ class reslimit {
+     uint64_t              m_count = 0;
+     uint64_t              m_limit = std::numeric_limits<uint64_t>::max();
+ #ifdef POLLING_TIMER
+-    timer                 m_timer;
+-    unsigned              m_timeout_ms = 0;
+-    unsigned              m_num_timers = 0;
++    // When each active timer ends. Timers are scoped, so the last one is the innermost.
++    svector<uint64_t>     m_deadlines;
 +    reslimit*             m_parent = nullptr;
  #endif
      svector<uint64_t>     m_limits;
      ptr_vector<reslimit>  m_children;
-@@ -46,7 +47,9 @@ class reslimit {
+@@ -46,19 +46,17 @@ class reslimit {
      friend class scoped_suspend_rlimit;
  
  #ifdef POLLING_TIMER
 -    bool is_timeout() { return m_timer.ms_timeout(m_timeout_ms) && (inc_cancel(m_num_timers), pop_timeout(), true); }  
-+    // Nobody else polls the limits of the parent while a child works.
-+    bool is_timeout() { return (m_parent && m_parent->is_timeout()) || is_own_timeout(); }
-+    bool is_own_timeout() { return m_timer.ms_timeout(m_timeout_ms) && (inc_cancel(m_num_timers), pop_timeout(), true); }  
-     void inc_cancel(unsigned k);
- #else
-     inline bool is_timeout() { return false; }
+-    void inc_cancel(unsigned k);
+-#else
+-    inline bool is_timeout() { return false; }
+-#endif
+-
+-#ifdef POLLING_TIMER
+-
+-    void pop_timeout() {
+-        m_timeout_ms = 0;
++    // Nobody else polls the timers of the parent while a child works.
++    bool is_timeout() const {
++        for (reslimit const* r = this; r; r = r->m_parent)
++            for (uint64_t deadline : r->m_deadlines)
++                if (polled_ms() >= deadline)
++                    return true;
++        return false;
+     }
+-
+-    void push_timeout(unsigned ms);
++    static uint64_t polled_ms();
++#else
++    inline bool is_timeout() const { return false; }
+ #endif
+ 
+ public:
+@@ -75,7 +73,7 @@ public:
+     void reset_count() { m_count = 0; }
+ 
+ #ifdef POLLING_TIMER
+-    void set_timeout(unsigned ms) { push_timeout(ms);  }
++    void set_timeout(unsigned ms);
+ #endif
+     bool suspended() const { return m_suspend; }
+     inline bool not_canceled() { 

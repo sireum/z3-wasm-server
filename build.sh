@@ -28,7 +28,8 @@ if [ ! -d z3 ]; then
 fi
 git -C z3 checkout -f "z3-$Z3_V"
 expect "The commit of z3-$Z3_V" "$(git -C z3 rev-parse HEAD)" "$Z3_COMMIT"
-# Without it, a timeout does not stop solvers that work for another one, as in nonlinear arithmetic.
+# Without it, a short timeout that Z3 sets while it works replaces the one of the query, and a timeout
+# does not stop solvers that work for another one, as in nonlinear arithmetic.
 git -C z3 apply "$SCRIPT_DIR/patches/polling-timer.patch"
 # Compilers use it in place of the time of the build.
 export SOURCE_DATE_EPOCH="$(git -C z3 show -s --format=%ct HEAD)"
